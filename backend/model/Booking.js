@@ -223,6 +223,20 @@ const BookingSchema = mongoose.Schema(
       type: Number,
       default: 0
     },
+    percentageFee: {
+      type: Number,
+      default: 0
+    },
+    bookingSource: {
+      type: String,
+      enum: ['app', 'web', 'admin'],
+      default: 'app'
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Admin',
+      required: false
+    },
   },
   {
     timestamps: true,

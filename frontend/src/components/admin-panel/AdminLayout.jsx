@@ -16,7 +16,7 @@ const AdminLayout = () => {
                     setSidebarOpen={setSidebarOpen}
                 />
 
-                <main className="flex-1 lg:ml-72 transition-all duration-300">
+                <main className="flex-1 min-w-0 lg:ml-20 transition-all duration-300">
                     <Topbar onToggle={() => setSidebarOpen(s => !s)} admin={admin} />
                     <div className="p-6">
                         <Outlet />

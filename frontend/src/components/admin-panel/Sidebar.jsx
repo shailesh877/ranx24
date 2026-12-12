@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -9,7 +9,6 @@ import {
   MapPin,
   LifeBuoy,
   X,
-  ChevronRight,
   Wallet,
   Tag,
   Image as ImageIcon,
@@ -25,24 +24,43 @@ import {
 import logo from '../../assets/images/logo.png';
 
 const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
+  const [isHovered, setIsHovered] = useState(false);
   const user = JSON.parse(localStorage.getItem('user') || '{}');
   const userRole = user.role;
+
+  // On mobile drawer (sidebarOpen) or desktop hover (isHovered), show full labels
+  const isExpanded = sidebarOpen || isHovered;
 
   const NavItem = ({ to, label, icon: Icon, end = false }) => (
     <NavLink
       to={to}
       end={end}
+      title={!isExpanded ? label : undefined}
       onClick={() => window.innerWidth < 1024 && setSidebarOpen(false)}
-      className={({ isActive }) => `w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group relative overflow-hidden ${isActive
-        ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
-        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-        }`}
+      className={({ isActive }) =>
+        `w-full flex items-center py-3 rounded-xl transition-all duration-200 group relative overflow-hidden ${
+          isExpanded ? 'justify-start gap-3 px-4' : 'justify-center px-0'
+        } ${
+          isActive
+            ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/30'
+            : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+        }`
+      }
     >
       {({ isActive }) => (
         <>
-          <Icon size={20} className={`transition-transform duration-200 ${isActive ? 'scale-110' : 'group-hover:scale-110'}`} />
-          <span className="font-medium tracking-wide">{label}</span>
-          {isActive && (
+          <Icon
+            size={20}
+            className={`shrink-0 transition-transform duration-200 ${
+              isActive ? 'scale-110' : 'group-hover:scale-110'
+            }`}
+          />
+          {isExpanded && (
+            <span className="font-medium tracking-wide whitespace-nowrap">
+              {label}
+            </span>
+          )}
+          {isActive && isExpanded && (
             <div className="absolute right-2 w-1.5 h-1.5 rounded-full bg-white shadow-sm"></div>
           )}
         </>
@@ -50,28 +68,42 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
     </NavLink>
   );
 
-  const SectionLabel = ({ label }) => (
-    <div className="px-4 mb-2 mt-6">
-      <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">{label}</p>
-    </div>
-  );
+  const SectionLabel = ({ label }) =>
+    isExpanded ? (
+      <div className="px-4 mb-2 mt-6">
+        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">
+          {label}
+        </p>
+      </div>
+    ) : (
+      <div className="my-3 mx-3 border-t border-slate-800" />
+    );
 
   return (
     <>
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-white transform transition-transform duration-300 ease-out shadow-2xl ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-          } lg:translate-x-0 border-r border-slate-800`}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+        className={`fixed inset-y-0 left-0 z-50 bg-slate-900 text-white transition-all duration-300 ease-out shadow-2xl border-r border-slate-800 overflow-x-hidden ${
+          sidebarOpen ? 'translate-x-0 w-72' : '-translate-x-full w-72'
+        } lg:translate-x-0 ${isHovered ? 'lg:w-72' : 'lg:w-20'}`}
       >
         {/* Header */}
-        <div className="h-20 flex items-center justify-between px-6 border-b border-slate-800 bg-slate-900/50 backdrop-blur-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+        <div
+          className={`h-20 flex items-center border-b border-slate-800 bg-slate-900/50 backdrop-blur-sm ${
+            isExpanded ? 'justify-between px-5' : 'justify-center px-0'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 shrink-0 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
               <img src={logo} className="h-6 w-6 object-contain brightness-0 invert" alt="Logo" />
             </div>
-            <div>
-              <h1 className="font-bold text-lg tracking-tight text-white leading-tight">RanX24</h1>
-              <p className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">Admin Panel</p>
-            </div>
+            {isExpanded && (
+              <div className="whitespace-nowrap">
+                <h1 className="font-bold text-lg tracking-tight text-white leading-tight">RanX24</h1>
+                <p className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">Admin Panel</p>
+              </div>
+            )}
           </div>
           <button
             onClick={() => setSidebarOpen(false)}
@@ -82,8 +114,13 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
         </div>
 
         {/* Navigation */}
-        <nav className="h-[calc(100vh-80px)] overflow-y-auto py-6 px-3 space-y-1 scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
-
+        <nav
+          className={`h-[calc(100vh-80px)] overflow-y-auto overflow-x-hidden py-6 px-3 space-y-1 ${
+            isExpanded
+              ? '[scrollbar-width:thin] [scrollbar-color:#334155_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-slate-700 [&::-webkit-scrollbar-thumb]:rounded-full'
+              : '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+          }`}
+        >
           <NavItem to="/admin-dashboard" label="Dashboard" icon={LayoutDashboard} end={true} />
 
           <SectionLabel label="Applications" />
@@ -127,7 +164,6 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
               <NavItem to="/admin-dashboard/employees" label="Employees" icon={Users} />
             </>
           )}
-
 
           <SectionLabel label="Settings" />
           <NavItem to="/admin-dashboard/change-password" label="Change Password" icon={Key} />

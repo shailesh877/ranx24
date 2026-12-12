@@ -3,6 +3,9 @@ import api from '../../services/api';
 import toast from 'react-hot-toast';
 
 import { useNavigate } from 'react-router-dom';
+import CreateBookingModal from './CreateBookingModal';
+import BookingDetailsModal from './BookingDetailsModal';
+import CollectPaymentModal from './CollectPaymentModal';
 
 const BookingManagement = () => {
   const navigate = useNavigate();
@@ -17,11 +20,14 @@ const BookingManagement = () => {
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [selectedWorker, setSelectedWorker] = useState('');
   const [assigning, setAssigning] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [detailBooking, setDetailBooking] = useState(null);
+  const [paymentBooking, setPaymentBooking] = useState(null);
 
   const fetchBookings = async () => {
     try {
       setLoading(true);
-      const { data } = await api.get('/bookings/admin/all');
+      const { data } = await api.get('/bookings/admin/all?limit=100');
       setBookings(Array.isArray(data) ? data : data.data || []);
     } catch (error) {
       console.error("Error fetching bookings:", error);
@@ -91,9 +97,17 @@ const BookingManagement = () => {
   return (
     <>
       <div className="mb-4">
-        <h2 className="text-2xl md:text-3xl font-black text-blue-900 mb-2 flex items-center gap-2 tracking-tight">
-          <i className="fa-solid fa-tag text-teal-600"></i> Booking Management
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <h2 className="text-2xl md:text-3xl font-black text-blue-900 flex items-center gap-2 tracking-tight">
+            <i className="fa-solid fa-tag text-teal-600"></i> Booking Management
+          </h2>
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="px-4 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-xl shadow hover:bg-blue-700 transition flex items-center gap-2 cursor-pointer"
+          >
+            <i className="fa-solid fa-plus"></i> Create Booking
+          </button>
+        </div>
         <div className="flex border-b border-gray-200">
           <button onClick={() => setFilter('all')} className={`px-4 py-2 text-sm font-medium cursor-pointer ${filter === 'all' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500'}`}>All</button>
           <button onClick={() => setFilter('pending')} className={`px-4 py-2 text-sm font-medium cursor-pointer ${filter === 'pending' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500'}`}>Pending</button>
@@ -125,8 +139,20 @@ const BookingManagement = () => {
           </thead>
           <tbody>
             {filteredBookings.length > 0 ? filteredBookings.map((booking) => (
-              <tr key={booking._id || booking.id} className="border-b border-gray-100 hover:bg-sky-50">
-                <td className="px-4 py-3 font-mono text-sm">#{booking._id?.slice(-6) || booking.id}</td>
+              <tr
+                key={booking._id || booking.id}
+                onClick={() => setDetailBooking(booking)}
+                className="border-b border-gray-100 hover:bg-sky-50 cursor-pointer transition-colors"
+                title="Click to view full booking details"
+              >
+                <td className="px-4 py-3 font-mono text-sm">
+                  <div>#{booking._id?.slice(-6) || booking.id}</div>
+                  {booking.bookingSource === 'admin' && (
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-sans font-semibold bg-indigo-100 text-indigo-700 rounded">
+                      Admin
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex flex-col">
                     <span className="font-semibold text-gray-800">
@@ -206,34 +232,53 @@ const BookingManagement = () => {
                     {booking.status}
                   </span>
                 </td>
-                <td className="px-4 py-3 text-center">
-                  {(booking.status === 'pending' || booking.status === 'confirmed') && (
-                    <button
-                      onClick={() => navigate(`/admin/bookings/${booking._id}/assign`)}
-                      className="bg-blue-600 text-white px-3 py-1 rounded text-xs hover:bg-blue-700 transition"
-                    >
-                      Assign
-                    </button>
-                  )}
-                  {booking.status === 'assigned' && (
-                    <button
-                      onClick={() => navigate(`/admin/bookings/${booking._id}/assign`)}
-                      className="bg-orange-500 text-white px-3 py-1 rounded text-xs hover:bg-orange-600 transition"
-                    >
-                      Re-assign
-                    </button>
-                  )}
-                  {booking.status === 'rejected' && (
-                    <div className="flex flex-col items-center gap-1">
-                      <span className="text-xs text-red-500">Rejected</span>
+                <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex flex-col items-center gap-1">
+                    {(booking.status === 'pending' || booking.status === 'confirmed') && (
                       <button
                         onClick={() => navigate(`/admin/bookings/${booking._id}/assign`)}
-                        className="bg-red-500 text-white px-3 py-1 rounded text-xs hover:bg-red-600 transition"
+                        className="bg-blue-600 text-white px-3 py-1 rounded text-xs hover:bg-blue-700 transition cursor-pointer"
+                      >
+                        Assign
+                      </button>
+                    )}
+                    {booking.status === 'assigned' && (
+                      <button
+                        onClick={() => navigate(`/admin/bookings/${booking._id}/assign`)}
+                        className="bg-orange-500 text-white px-3 py-1 rounded text-xs hover:bg-orange-600 transition cursor-pointer"
                       >
                         Re-assign
                       </button>
-                    </div>
-                  )}
+                    )}
+                    {booking.status === 'rejected' && (
+                      <>
+                        <span className="text-xs text-red-500">Rejected</span>
+                        <button
+                          onClick={() => navigate(`/admin/bookings/${booking._id}/assign`)}
+                          className="bg-red-500 text-white px-3 py-1 rounded text-xs hover:bg-red-600 transition cursor-pointer"
+                        >
+                          Re-assign
+                        </button>
+                      </>
+                    )}
+                    {userRole !== 'employee' &&
+                      booking.status !== 'cancelled' &&
+                      booking.paymentStatus !== 'paid' &&
+                      Math.max(0, (booking.finalPrice ?? booking.totalPrice ?? 0) - (booking.amountPaid || 0)) > 0 && (
+                        <button
+                          onClick={() => setPaymentBooking(booking)}
+                          className="bg-emerald-600 text-white px-3 py-1 rounded text-xs hover:bg-emerald-700 transition cursor-pointer whitespace-nowrap"
+                        >
+                          Pay ₹{Math.max(0, (booking.finalPrice ?? booking.totalPrice ?? 0) - (booking.amountPaid || 0)).toLocaleString('en-IN')}
+                        </button>
+                      )}
+                    <button
+                      onClick={() => setDetailBooking(booking)}
+                      className="text-xs text-blue-700 hover:text-blue-900 font-semibold hover:underline cursor-pointer"
+                    >
+                      View Details
+                    </button>
+                  </div>
                 </td>
               </tr>
             )) : (
@@ -244,6 +289,37 @@ const BookingManagement = () => {
           </tbody>
         </table>
       </div>
+
+      {/* Create Manual Booking Modal */}
+      <CreateBookingModal
+        isOpen={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        onCreated={fetchBookings}
+      />
+
+      {/* Booking Details Modal */}
+      <BookingDetailsModal
+        booking={detailBooking}
+        userRole={userRole}
+        onClose={() => setDetailBooking(null)}
+        onAssignWorker={(b) => {
+          setDetailBooking(null);
+          navigate(`/admin/bookings/${b._id}/assign`);
+        }}
+        onCollectPayment={(b) => setPaymentBooking(b)}
+      />
+
+      {/* Collect Remaining Payment Modal */}
+      <CollectPaymentModal
+        booking={paymentBooking}
+        onClose={() => setPaymentBooking(null)}
+        onSuccess={(updated) => {
+          setBookings((prev) => prev.map((b) => (b._id === updated._id ? updated : b)));
+          if (detailBooking?._id === updated._id) {
+            setDetailBooking(updated);
+          }
+        }}
+      />
 
       {/* Assign Worker Modal */}
       {selectedBooking && (

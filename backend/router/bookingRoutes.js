@@ -18,6 +18,8 @@ import {
   requestCompletionOtp,
   requestStartOtp,
   assignWorker,
+  adminCreateBooking,
+  adminCollectPayment,
   cancelBooking,
   updateInspectionDetails,
   verifyInspectionPayment,
@@ -30,6 +32,8 @@ const router = express.Router();
 
 // Admin Routes (Accessible by Staff)
 router.get('/admin/all', protect, staff, getBookings);
+router.post('/admin/create', protect, staff, adminCreateBooking);
+router.put('/:id/admin-collect-payment', protect, staff, adminCollectPayment);
 
 // User Routes
 router.post('/', protect, createBooking);

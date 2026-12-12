@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import Booking from '../model/Booking.js';
 import User from '../model/User.js';
 import Worker from '../model/Worker.js';
@@ -808,8 +809,9 @@ export const getBookings = async (req, res) => {
 
     const [bookings, total] = await Promise.all([
       Booking.find(query)
-        .populate('user', 'name phone mobileNumber')
-        .populate('worker', 'firstName lastName mobileNumber')
+        .populate('user', 'name phone mobileNumber email')
+        .populate('worker', 'firstName lastName mobileNumber livePhoto')
+        .populate('createdBy', 'name mobileNumber role')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -1922,6 +1924,147 @@ export const requestReschedule = async (req, res) => {
 // @access  Private (Admin)
 // @desc    Assign a worker to a booking (Admin only)
 // @route   PUT /api/bookings/:id/assign
+/**
+ * Check if a worker has any conflicting active booking on the given date.
+ * Returns the conflicting booking if found, or null if available.
+ */
+const findWorkerConflict = async (workerId, bookingDate) => {
+  const dateObj = new Date(bookingDate);
+  const startOfDay = new Date(dateObj);
+  startOfDay.setHours(0, 0, 0, 0);
+  const endOfDay = new Date(dateObj);
+  endOfDay.setHours(23, 59, 59, 999);
+
+  return Booking.findOne({
+    worker: workerId,
+    bookingDate: { $gte: startOfDay, $lte: endOfDay },
+    status: { $in: ['assigned', 'accepted', 'in-progress'] },
+  });
+};
+
+/**
+ * Emit Socket.IO events and persist notifications when a worker is assigned.
+ */
+const notifyWorkerAssignment = async (io, booking, worker) => {
+  const workerId = worker._id.toString();
+  if (io) {
+    io.to(workerId).emit('new_booking', {
+      message: 'You have been assigned a new booking!',
+      booking,
+    });
+    io.to(booking.user.toString()).emit('booking_updated', {
+      message: 'A professional has been assigned to your booking!',
+      booking,
+    });
+  }
+
+  await Promise.all([
+    createNotification({
+      recipient: workerId,
+      recipientModel: 'Worker',
+      title: 'New Job Assigned',
+      message: `You have been assigned a new job for ${booking.service}`,
+      type: 'booking',
+      data: {
+        bookingId: booking._id,
+        screen: 'BookingDetails',
+        params: JSON.stringify({ bookingId: booking._id }),
+      },
+    }),
+    createNotification({
+      recipient: booking.user,
+      recipientModel: 'User',
+      title: 'Professional Assigned',
+      message: `${worker.firstName} ${worker.lastName} has been assigned to your booking for ${booking.service}.`,
+      type: 'booking',
+      data: {
+        bookingId: booking._id,
+        screen: 'BookingDetails',
+        params: JSON.stringify({ bookingId: booking._id }),
+      },
+    }),
+  ]);
+};
+
+/**
+ * Validate a coupon code for a user and order amount without mutating usage yet.
+ */
+const validateCouponForOrder = async (couponCode, userId, orderAmount) => {
+  const coupon = await Coupon.findOne({ code: String(couponCode).trim().toUpperCase() });
+  if (!coupon) return { error: 'Invalid coupon code' };
+  if (!coupon.isActive) return { error: 'Coupon is not active' };
+
+  const now = new Date();
+  if (now < coupon.validFrom || now > coupon.validUntil) {
+    return { error: 'Coupon has expired or not yet valid' };
+  }
+  if (coupon.usageLimit && coupon.usageCount >= coupon.usageLimit) {
+    return { error: 'Coupon usage limit reached' };
+  }
+
+  const userUsageCount = await CouponUsage.countDocuments({
+    coupon: coupon._id,
+    user: userId,
+  });
+  if (userUsageCount >= coupon.userUsageLimit) {
+    return { error: 'User has already reached the usage limit for this coupon' };
+  }
+  if (orderAmount < coupon.minOrderValue) {
+    return { error: `Minimum order value of ₹${coupon.minOrderValue} required` };
+  }
+
+  let discount = coupon.type === 'percentage'
+    ? (orderAmount * coupon.value) / 100
+    : coupon.value;
+  if (coupon.type === 'percentage' && coupon.maxDiscount && discount > coupon.maxDiscount) {
+    discount = coupon.maxDiscount;
+  }
+
+  return { coupon, couponDiscount: Math.round(discount) };
+};
+
+/**
+ * Resolve an existing customer or create a walk-in user record for manual admin bookings.
+ */
+const resolveBookingCustomer = async ({ userId, customerName, customerPhone, customerEmail }, address) => {
+  let user = null;
+  if (userId) {
+    user = await User.findById(userId);
+    if (!user) return { errorStatus: 404, error: 'Selected customer not found' };
+  } else {
+    const cleanPhone = String(customerPhone || '').trim();
+    if (!cleanPhone) {
+      return { errorStatus: 400, error: 'Customer selection or phone number is required' };
+    }
+    user = await User.findOne({ phone: cleanPhone });
+    if (!user) {
+      if (!customerName || !String(customerName).trim()) {
+        return { errorStatus: 400, error: 'Customer name is required for a new customer' };
+      }
+      user = await User.create({
+        name: String(customerName).trim(),
+        phone: cleanPhone,
+        email: customerEmail ? String(customerEmail).trim() : undefined,
+        password: crypto.randomBytes(12).toString('hex'),
+      });
+    }
+  }
+
+  if (address?.street) {
+    const exists = (user.addresses || []).some(
+      (addr) => addr.street === address.street && addr.city === address.city && addr.zipCode === address.zipCode
+    );
+    if (!exists) {
+      user.addresses.push(address);
+      await user.save();
+    }
+  }
+
+  return { user };
+};
+
+// @desc    Assign a worker to a booking (Admin)
+// @route   PUT /api/bookings/:id/assign
 // @access  Private (Admin)
 export const assignWorker = async (req, res) => {
   const { id } = req.params;
@@ -1949,20 +2092,7 @@ export const assignWorker = async (req, res) => {
     console.log(`[AssignWorker] Assigning Booking ${id} to Worker: ${worker.firstName} (${worker._id})`);
     console.log(`[AssignWorker] Worker FCM Token: ${worker.fcmToken ? worker.fcmToken.substring(0, 15) + '...' : 'None'}`);
 
-    // Check availability
-    const bookingDateObj = new Date(booking.bookingDate);
-    const startOfDay = new Date(bookingDateObj.setHours(0, 0, 0, 0));
-    const endOfDay = new Date(bookingDateObj.setHours(23, 59, 59, 999));
-
-    const existingBooking = await Booking.findOne({
-      worker: workerId,
-      bookingDate: {
-        $gte: startOfDay,
-        $lte: endOfDay
-      },
-      status: { $in: ['assigned', 'accepted', 'in-progress'] }
-    });
-
+    const existingBooking = await findWorkerConflict(workerId, booking.bookingDate);
     if (existingBooking) {
       return res.status(400).json({
         message: 'Worker is already booked for this date',
@@ -1998,52 +2128,367 @@ export const assignWorker = async (req, res) => {
       });
     }
 
-    // Notify New Worker
-    if (req.io) {
-      req.io.to(workerId).emit('new_booking', {
-        message: 'You have been assigned a new booking!',
-        booking: booking,
-      });
-      // Notify User
-      req.io.to(booking.user.toString()).emit('booking_updated', {
-        message: `A professional has been assigned to your booking!`,
-        booking: booking
-      });
-    }
-
-    // Send Notification to New Worker
-    await createNotification({
-      recipient: workerId,
-      recipientModel: 'Worker',
-      title: 'New Job Assigned',
-      message: `You have been assigned a new job for ${booking.service}`,
-      type: 'booking',
-      data: {
-        bookingId: booking._id,
-        screen: 'BookingDetails',
-        params: JSON.stringify({ bookingId: booking._id })
-      }
-    });
-
-    // Send Notification to User
-    await createNotification({
-      recipient: booking.user,
-      recipientModel: 'User',
-      title: 'Professional Assigned',
-      message: `${worker.firstName} ${worker.lastName} has been assigned to your booking for ${booking.service}.`,
-      type: 'booking',
-      data: {
-        bookingId: booking._id,
-        screen: 'BookingDetails',
-        params: JSON.stringify({ bookingId: booking._id })
-      }
-    });
+    await notifyWorkerAssignment(req.io, booking, worker);
 
     res.json(booking);
 
   } catch (error) {
     console.error('Error assigning worker:', error);
     res.status(500).json({ message: 'Server error while assigning worker' });
+  }
+};
+
+// @desc    Create a manual booking by Admin/Staff
+// @route   POST /api/bookings/admin/create
+// @access  Private (Admin/Staff)
+export const adminCreateBooking = async (req, res) => {
+  try {
+    const {
+      userId,
+      customerName,
+      customerPhone,
+      customerEmail,
+      serviceId,
+      category: rawCategory,
+      service: rawService,
+      description,
+      bookingDate,
+      bookingTime,
+      bookingType = 'full-day',
+      days = 1,
+      startDate,
+      endDate,
+      address,
+      price: rawPrice,
+      includeFees = true,
+      includeGst = true,
+      applyMembership = true,
+      couponCode,
+      manualDiscount = 0,
+      paymentMethod = 'cash',
+      paymentOption = 'pending',
+      amountPaid: customAmountPaid = 0,
+      paymentId,
+      workerId,
+    } = req.body;
+
+    if (!bookingDate || !bookingTime || !address?.street) {
+      return res.status(400).json({
+        message: 'Booking date, booking time, and street address are required.',
+      });
+    }
+
+    let category = rawCategory;
+    let service = rawService;
+    let resolvedPrice = rawPrice !== undefined && rawPrice !== null && rawPrice !== '' ? Number(rawPrice) : null;
+    const normalizedDays = Math.max(1, parseInt(days, 10) || 1);
+
+    if (serviceId) {
+      const serviceObj = await Service.findById(serviceId).populate('category', 'name');
+      if (!serviceObj) {
+        return res.status(404).json({ message: 'Selected service not found.' });
+      }
+      service = service || serviceObj.name;
+      category = category || serviceObj.category?.name;
+      if (resolvedPrice === null) {
+        resolvedPrice = Number(serviceObj.basePrice || 0) * normalizedDays;
+      }
+    }
+
+    if (!category || !service || resolvedPrice === null || Number.isNaN(resolvedPrice) || resolvedPrice < 0) {
+      return res.status(400).json({
+        message: 'Category, service name, and a valid price are required.',
+      });
+    }
+
+    const cleanAddress = {
+      name: address.name || customerName || '',
+      mobileNumber: address.mobileNumber || customerPhone || '',
+      street: String(address.street).trim(),
+      city: address.city || '',
+      state: address.state || '',
+      zipCode: address.zipCode || '',
+      landmark: address.landmark || '',
+      alternateNumber: address.alternateNumber || '',
+    };
+
+    const customerResult = await resolveBookingCustomer(
+      { userId, customerName, customerPhone, customerEmail },
+      cleanAddress
+    );
+    if (customerResult.error) {
+      return res.status(customerResult.errorStatus).json({ message: customerResult.error });
+    }
+    const customer = customerResult.user;
+
+    if (!cleanAddress.name) cleanAddress.name = customer.name;
+    if (!cleanAddress.mobileNumber) cleanAddress.mobileNumber = customer.phone;
+
+    // Validate worker upfront before mutating coupons or creating the booking
+    let assignedWorker = null;
+    if (workerId) {
+      assignedWorker = await Worker.findById(workerId);
+      if (!assignedWorker) {
+        return res.status(404).json({ message: 'Selected worker not found.' });
+      }
+      const conflict = await findWorkerConflict(workerId, bookingDate);
+      if (conflict) {
+        return res.status(400).json({
+          message: 'Selected worker is already booked for this date.',
+          bookedDate: bookingDate,
+        });
+      }
+    }
+
+    // Fees calculation
+    let platformFee = 0;
+    let percentageFee = 0;
+    if (includeFees) {
+      const feeConfig = await FeeConfig.getSingleton();
+      if (feeConfig.isActive) {
+        platformFee = feeConfig.platformFee || 0;
+        if (feeConfig.percentageCharge > 0) {
+          percentageFee = Math.round((resolvedPrice * feeConfig.percentageCharge) / 100);
+        }
+      }
+    }
+
+    // Membership discount
+    let membershipDiscount = 0;
+    let membershipPlanId = null;
+    if (applyMembership) {
+      const membership = await getMembershipDiscount(customer._id, resolvedPrice);
+      membershipDiscount = membership.discount;
+      membershipPlanId = membership.planId;
+    }
+
+    // Coupon validation
+    let coupon = null;
+    let couponDiscount = 0;
+    if (couponCode && String(couponCode).trim()) {
+      const couponResult = await validateCouponForOrder(couponCode, customer._id, resolvedPrice);
+      if (couponResult.error) {
+        return res.status(400).json({ message: couponResult.error });
+      }
+      coupon = couponResult.coupon;
+      couponDiscount = couponResult.couponDiscount;
+    }
+
+    const extraDiscount = Math.max(0, Number(manualDiscount) || 0);
+    const totalPrice = resolvedPrice + platformFee + percentageFee;
+    const subtotalAfterDiscounts = Math.max(
+      0,
+      totalPrice - membershipDiscount - couponDiscount - extraDiscount
+    );
+    const gstAmount = includeGst ? Math.round(subtotalAfterDiscounts * 0.18) : 0;
+    const finalPrice = Math.max(0, subtotalAfterDiscounts + gstAmount);
+
+    // Payment calculation
+    let amountPaid = 0;
+    let paymentStatus = 'pending';
+    let isAdvancePayment = false;
+    let advanceAmount = 0;
+
+    if (paymentOption === 'full') {
+      amountPaid = finalPrice;
+      paymentStatus = 'paid';
+    } else if (paymentOption === 'advance') {
+      advanceAmount = Math.ceil(finalPrice * 0.15);
+      amountPaid = advanceAmount;
+      paymentStatus = advanceAmount >= finalPrice ? 'paid' : 'partial';
+      isAdvancePayment = advanceAmount > 0 && advanceAmount < finalPrice;
+    } else if (paymentOption === 'custom') {
+      amountPaid = Math.max(0, Math.min(finalPrice, Number(customAmountPaid) || 0));
+      if (amountPaid <= 0) {
+        paymentStatus = 'pending';
+      } else if (amountPaid >= finalPrice) {
+        paymentStatus = 'paid';
+      } else {
+        paymentStatus = 'partial';
+        isAdvancePayment = true;
+        advanceAmount = amountPaid;
+      }
+    }
+
+    const bookingDateObj = new Date(bookingDate);
+    const computedStartDate = startDate ? new Date(startDate) : bookingDateObj;
+    let computedEndDate = endDate ? new Date(endDate) : null;
+    if (!computedEndDate && normalizedDays > 1) {
+      computedEndDate = new Date(computedStartDate);
+      computedEndDate.setDate(computedEndDate.getDate() + (normalizedDays - 1));
+    }
+
+    const booking = new Booking({
+      user: customer._id,
+      worker: assignedWorker ? assignedWorker._id : undefined,
+      serviceId: serviceId || undefined,
+      category,
+      service,
+      description,
+      bookingDate: bookingDateObj,
+      bookingTime,
+      bookingType,
+      days: normalizedDays,
+      startDate: computedStartDate,
+      endDate: computedEndDate || undefined,
+      address: cleanAddress,
+      price: resolvedPrice,
+      totalPrice,
+      platformFee,
+      percentageFee,
+      gstAmount,
+      couponApplied: coupon?._id,
+      couponCode: coupon?.code,
+      couponDiscount: couponDiscount + extraDiscount,
+      membershipDiscount,
+      membershipApplied: membershipPlanId,
+      finalPrice,
+      paymentMethod,
+      amountPaid,
+      paymentStatus,
+      paymentId: paymentId || undefined,
+      isAdvancePayment,
+      advanceAmount,
+      status: assignedWorker ? 'assigned' : 'pending',
+      bookingSource: 'admin',
+      createdBy: req.user._id,
+    });
+
+    const createdBooking = await booking.save();
+
+    if (coupon) {
+      coupon.usageCount += 1;
+      await coupon.save();
+      await CouponUsage.create({
+        coupon: coupon._id,
+        user: customer._id,
+        booking: createdBooking._id,
+        discountAmount: couponDiscount,
+      });
+    }
+
+    if (assignedWorker) {
+      await notifyWorkerAssignment(req.io, createdBooking, assignedWorker);
+    }
+
+    try {
+      if (customer.email) {
+        await emailService.sendBookingConfirmation(customer, createdBooking);
+      }
+    } catch (emailError) {
+      console.error('Failed to send admin booking confirmation email:', emailError);
+    }
+
+    const populatedBooking = await Booking.findById(createdBooking._id)
+      .populate('user', 'name phone mobileNumber email')
+      .populate('worker', 'firstName lastName mobileNumber livePhoto')
+      .populate('createdBy', 'name mobileNumber role')
+      .lean();
+
+    res.status(201).json({
+      message: assignedWorker
+        ? 'Booking created and worker assigned successfully'
+        : 'Booking created successfully',
+      booking: populatedBooking,
+    });
+  } catch (error) {
+    console.error('Error creating admin booking:', error);
+    res.status(500).json({ message: error.message || 'Server error while creating booking.' });
+  }
+};
+
+// @desc    Collect/record remaining payment for a booking by Admin/Staff
+// @route   PUT /api/bookings/:id/admin-collect-payment
+// @access  Private (Admin/Staff)
+export const adminCollectPayment = async (req, res) => {
+  try {
+    const { amount, paymentMethod = 'cash', paymentId } = req.body;
+    const booking = await Booking.findById(req.params.id);
+
+    if (!booking) {
+      return res.status(404).json({ message: 'Booking not found.' });
+    }
+
+    if (booking.status === 'cancelled') {
+      return res.status(400).json({ message: 'Cannot collect payment for a cancelled booking.' });
+    }
+
+    const totalPayable = Number(booking.finalPrice ?? booking.totalPrice ?? 0);
+    const alreadyPaid = Number(booking.amountPaid || 0);
+    const remaining = Math.max(0, totalPayable - alreadyPaid);
+
+    if (booking.paymentStatus === 'paid' || remaining <= 0) {
+      return res.status(400).json({ message: 'Booking is already fully paid.' });
+    }
+
+    const collectAmount =
+      amount !== undefined && amount !== null && amount !== '' ? Number(amount) : remaining;
+
+    if (Number.isNaN(collectAmount) || collectAmount <= 0) {
+      return res.status(400).json({ message: 'Please enter a valid payment amount greater than 0.' });
+    }
+
+    if (collectAmount > remaining) {
+      return res.status(400).json({
+        message: `Amount exceeds remaining balance of ₹${remaining}.`,
+      });
+    }
+
+    const allowedMethods = ['cash', 'upi', 'card', 'wallet', 'netbanking'];
+    const method = allowedMethods.includes(paymentMethod) ? paymentMethod : 'cash';
+
+    booking.amountPaid = alreadyPaid + collectAmount;
+    booking.paymentMethod = method;
+    booking.paymentStatus = booking.amountPaid >= totalPayable ? 'paid' : 'partial';
+
+    if (paymentId && String(paymentId).trim()) {
+      booking.paymentId = String(paymentId).trim();
+    } else if (method === 'cash' && !booking.paymentId) {
+      booking.paymentId = `ADMIN-CASH-${Date.now()}`;
+    }
+
+    await booking.save();
+
+    try {
+      if (req.io) {
+        req.io.to(booking.user.toString()).emit('payment_collected', {
+          message: `Payment of ₹${collectAmount} recorded for your booking.`,
+          booking,
+        });
+      }
+
+      await createNotification({
+        recipient: booking.user,
+        recipientModel: 'User',
+        title: 'Payment Received',
+        message: `Payment of ₹${collectAmount} has been recorded (${method.toUpperCase()}) for ${booking.service}.`,
+        type: 'payment',
+        data: {
+          bookingId: booking._id,
+          screen: 'BookingDetails',
+          params: JSON.stringify({ bookingId: booking._id }),
+        },
+      });
+    } catch (notifyErr) {
+      console.error('Non-blocking payment notification error:', notifyErr);
+    }
+
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('user', 'name phone mobileNumber email')
+      .populate('worker', 'firstName lastName mobileNumber livePhoto')
+      .populate('createdBy', 'name mobileNumber role')
+      .lean();
+
+    res.json({
+      message:
+        populatedBooking.paymentStatus === 'paid'
+          ? 'Full remaining payment collected successfully!'
+          : `Partial payment of ₹${collectAmount} collected successfully!`,
+      booking: populatedBooking,
+    });
+  } catch (error) {
+    console.error('Error collecting admin payment:', error);
+    res.status(500).json({ message: error.message || 'Server error while collecting payment.' });
   }
 };
 
