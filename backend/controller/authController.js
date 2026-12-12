@@ -211,13 +211,22 @@ export const login = async (req, res) => {
 export const forgotPassword = async (req, res) => {
   try {
     const { identifier, userType } = req.body;
+    const cleanIdentifier = String(identifier || '').trim();
+    if (!cleanIdentifier) {
+      return res.status(400).json({ message: "Email or phone number is required" });
+    }
+
     let user;
 
     if (userType === 'worker') {
-      user = await Worker.findOne({ mobileNumber: identifier });
+      user = await Worker.findOne({ mobileNumber: cleanIdentifier });
     } else {
+      const escapedIdentifier = cleanIdentifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       user = await User.findOne({
-        $or: [{ phone: identifier }, { email: identifier }]
+        $or: [
+          { phone: cleanIdentifier },
+          { email: { $regex: new RegExp(`^${escapedIdentifier}$`, 'i') } }
+        ]
       });
     }
 
@@ -225,41 +234,40 @@ export const forgotPassword = async (req, res) => {
       return res.status(404).json({ message: "User not found" });
     }
 
+    if (!user.email) {
+      return res.status(400).json({
+        success: false,
+        message: "No email address found for this account. Please contact support."
+      });
+    }
+
     // Get reset token
     const resetToken = user.getResetPasswordToken();
     await user.save({ validateBeforeSave: false });
 
     // Send password reset email
-    let emailSent = false;
     try {
-      if (user.email) {
-        await emailService.sendPasswordReset(user, resetToken);
-        emailSent = true;
+      const emailResult = await emailService.sendPasswordReset(user, resetToken);
+      if (!emailResult?.success) {
+        throw new Error(emailResult?.error || emailResult?.message || 'Failed to send reset email');
       }
     } catch (emailError) {
-      console.error('Failed to send password reset email:', emailError);
+      console.error('Failed to send password reset email:', emailError.message || emailError);
       // Rollback - remove reset token if email fails
       user.resetPasswordToken = undefined;
       user.resetPasswordExpire = undefined;
       await user.save({ validateBeforeSave: false });
 
       return res.status(500).json({
-        message: "Failed to send reset email. Please try again later."
+        success: false,
+        message: "Failed to send reset email. Please check email service configuration or try again later."
       });
     }
 
-    // Production response - no token exposed
-    if (emailSent) {
-      res.status(200).json({
-        success: true,
-        message: "Password reset link has been sent to your email. Please check your inbox."
-      });
-    } else {
-      res.status(400).json({
-        success: false,
-        message: "No email address found for this account. Please contact support."
-      });
-    }
+    res.status(200).json({
+      success: true,
+      message: "Password reset link has been sent to your email. Please check your inbox."
+    });
 
   } catch (error) {
     console.error("Forgot Password Error:", error);

@@ -45,10 +45,15 @@ class EmailService {
                 return;
             }
 
+            const port = parseInt(process.env.EMAIL_PORT, 10) || 587;
+            const secure =
+                String(process.env.EMAIL_SECURE || '').trim().toLowerCase() === 'true' ||
+                port === 465;
+
             const emailConfig = {
                 host: process.env.EMAIL_HOST || 'smtp.gmail.com',
-                port: parseInt(process.env.EMAIL_PORT) || 587,
-                secure: process.env.EMAIL_SECURE === 'true', // true for 465, false for other ports
+                port,
+                secure, // true for 465, false for other ports
                 auth: {
                     user: process.env.EMAIL_USER,
                     pass: process.env.EMAIL_PASSWORD,
@@ -257,7 +262,7 @@ class EmailService {
             data: {
                 userName: user.name || 'User',
                 resetUrl,
-                expiryTime: '1 hour',
+                expiryTime: '10 minutes',
             }
         });
     }
